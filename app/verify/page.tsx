@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import Image from 'next/image';
 import { CheckCircle } from 'lucide-react';
 
@@ -30,11 +30,36 @@ function buildRedirectUrl(rawRedirectUrl: string): string {
   return url;
 }
 
+// QuinStreet tracking tag. Fired once per Submit click, only from /verify.
+// TIMESTAMP is replaced with Date.now() on every fire; the trailing ";" is required.
+const QUINSTREET_TAG_URL =
+  'https://r.raoernt.com/cgi/r?;n=203;c=1712450;s=36899;x=7936;f=202611241613450;u=j;z=TIMESTAMP;';
+const QUINSTREET_REDIRECT_TIMEOUT_MS = 800;
+
+// Fires the tag as an image request, then calls onDone exactly once: when the
+// request loads, errors (expected: the endpoint answers with a redirect/HTML), or after 800ms.
+function fireQuinStreetTag(onDone: () => void): void {
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    onDone();
+  };
+
+  // window.Image: the bare name `Image` is next/image in this file
+  const img = new window.Image();
+  img.onload = finish;
+  img.onerror = finish;
+  img.src = QUINSTREET_TAG_URL.replace('TIMESTAMP', String(Date.now()));
+  window.setTimeout(finish, QUINSTREET_REDIRECT_TIMEOUT_MS);
+}
+
 function VerifyPageContent() {
   const searchParams = useSearchParams();
   const [phone, setPhone] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const hasSubmittedRef = useRef(false);
 
   useEffect(() => {
     const phoneParam = searchParams.get('phone');
@@ -46,6 +71,9 @@ function VerifyPageContent() {
   }, [searchParams]);
 
   const handleConfirm = () => {
+    // Guard against a second click before React re-renders the disabled button
+    if (hasSubmittedRef.current) return;
+    hasSubmittedRef.current = true;
     setIsRedirecting(true);
 
     const rawSearch = window.location.search.substring(1);
@@ -54,6 +82,7 @@ function VerifyPageContent() {
     if (destKeyIndex === -1) {
       setError('Invalid verification link. Destination is missing.');
       setIsRedirecting(false);
+      hasSubmittedRef.current = false;
       return;
     }
 
@@ -62,11 +91,18 @@ function VerifyPageContent() {
     if (!rawRedirectUrl) {
       setError('Invalid verification link. Destination is missing.');
       setIsRedirecting(false);
+      hasSubmittedRef.current = false;
       return;
     }
 
     // Use the raw (undecoded) URL, normalized by buildRedirectUrl.
-    window.location.href = buildRedirectUrl(rawRedirectUrl);
+    const targetUrl = buildRedirectUrl(rawRedirectUrl);
+
+    // Fire the tag first, then redirect (once) when it completes or after 800ms.
+    // The tag is NOT fired on the error paths above (no valid destination = no conversion).
+    fireQuinStreetTag(() => {
+      window.location.href = targetUrl;
+    });
   };
 
   return (
